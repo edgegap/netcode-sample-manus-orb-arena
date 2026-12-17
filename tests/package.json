@@ -1,0 +1,6 @@
+{
+  "name": "orb-arena-tests",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@edgegap/sdk": "1.1.0" }
+}

@@ -1,5 +1,7 @@
 # Orb Arena: a Manus game on Edgegap
 
+![Two drones in one Orb Arena match](docs/images/card.jpg)
+
 A 2-4 player neon drone arena made with [Manus](https://manus.im) Game Dev, hosted on [Edgegap](https://edgegap.com): one authoritative server per match, near the players, that stops itself when the match is over. Finding a match through the Edgegap matchmaker is **optional**; without it the game works exactly as Manus built it (room code + server address).
 
 Manus Game Dev asks for a Manus Cloud Computer before it writes a multiplayer game. This sample is what you get by asking Manus for a self-hostable server instead and running that server on Edgegap. The tag [`manus-original`](../../tree/manus-original) is Manus's untouched output; every change after it is in the history.
@@ -11,7 +13,8 @@ Manus Game Dev asks for a Manus Cloud Computer before it writes a multiplayer ga
 | `server/` | Node.js WebSocket server (Manus), `src/edgegap.js` (self-stop + matchmaker tickets, inert off Edgegap), `Dockerfile` |
 | `client/` | Browser client (Manus): canvas game, room code, `?server=`; optional FIND MATCH (`config.js`) |
 | `matchmaker/arena.json` | Edgegap matchmaker config: profile `arena`, 2-4 players, a solo match after 20 s |
-| `tests/` | `ws-check.cjs` (message counts per client), `two-players.cjs`, `mock-delete.cjs` (local self-stop check) |
+| `scripts/edgegap-setup.mjs` | Registry, app version and matchmaker through the Edgegap API |
+| `tests/` | `e2e.mjs` (matchmaker end to end), `ws-check.cjs` (message counts per client), `two-players.cjs`, `mock-delete.cjs` (local self-stop check) |
 
 ## Run it locally
 
@@ -20,18 +23,54 @@ cd server && npm install && npm start          # ws://localhost:8787/ws
 cd client && python -m http.server 8091        # open http://localhost:8091/ in two tabs, same room code
 ```
 
-## Host it on Edgegap
+## Set up with the API
 
-1. Build and push the image (`linux/amd64`), tagged with the UTC build time:
-   ```bash
-   docker build --platform linux/amd64 -t registry.edgegap.com/<project>/manus-orb-arena:<YYYYMMDD-HHMM> server
-   docker push registry.edgegap.com/<project>/manus-orb-arena:<YYYYMMDD-HHMM>
-   ```
-2. Create an application and a version with that image: port **8787**, name `gameport`, protocol **WS**, **TLS Upgrade on**, 256 CPU units / 512 MB, restart policy `never`, max duration 15-30 min.
-3. **Without a matchmaker:** deploy one server from the dashboard (or the Edgegap MCP), then open the client with `?server=wss://<fqdn>:<external port>/ws&room=ARENA1` in two tabs.
-4. **With the matchmaker (optional):** set `application.name`/`version` in `matchmaker/arena.json`, add your page's origin to `allowed_cors_origins`, then Edgegap dashboard → Matchmakers → Create → upload it → Create And Start. Put its **API URL** and **Auth Token** in `client/config.js` (or `client/config.local.js`, git-ignored, or `?mm=<url>&token=<token>`). The lobby now shows FIND MATCH. If your matchmaker profile isn't called `arena`, set `matchmakerProfile` in the same file (or `?profile=<name>`).
+One script does it all on your own Edgegap account with API v3, no dashboard steps: registry, short-lived push credentials, `docker build` + push (tagged with the UTC build time), app + app version (port **8787**, protocol **WS**, TLS Upgrade on, restart policy `never`), the matchmaker from `matchmaker/arena.json` (free tier), start, and the URL + token.
+
+```bash
+export EDGEGAP_API_TOKEN="token <your API token>"   # Edgegap dashboard > Account > API tokens
+node scripts/edgegap-setup.mjs                      # needs Node.js 22 and Docker
+```
+
+```powershell
+$env:EDGEGAP_API_TOKEN = "token <your API token>"
+node scripts/edgegap-setup.mjs
+```
+
+It is idempotent (reuses the registry, the app and a matchmaker with the same `--name`), prints the matchmaker **URL** and **token** without writing them to any tracked file, and takes `--app`, `--name`, `--version`, `--origin <page origin>` (added to `allowed_cors_origins`), `--skip-image`, `--image-only` and `--delete` (stop and remove the matchmaker). Put the printed URL and token in `client/config.local.js` (git-ignored) or open the client with `?mm=<url>&token=<token>`: the lobby shows FIND MATCH. A free account has up to 3 matchmakers.
+
+The same calls by hand (`$AUTH` is your token, `Authorization: $AUTH`):
+
+```bash
+H='content-type: application/json'; API=https://api.edgegap.com
+# 1. registry, then a short-lived push credential (use .username and .secret)
+curl -sX POST $API/v3/container-registry -H "Authorization: $AUTH"
+curl -sX POST $API/v3/container-registry/short-lived-credentials -H "Authorization: $AUTH" -H "$H" -d '{"label":"manual"}'
+docker build --platform linux/amd64 -t registry.edgegap.com/<project>/manus-orb-arena:<YYYYMMDD-HHMM> server
+echo "<secret>" | docker login registry.edgegap.com --username <username> --password-stdin
+docker push registry.edgegap.com/<project>/manus-orb-arena:<YYYYMMDD-HHMM>
+curl -sX DELETE $API/v3/container-registry/short-lived-credentials/<id> -H "Authorization: $AUTH"
+# 2. app and version
+curl -sX POST $API/v1/app -H "Authorization: $AUTH" -H "$H" -d '{"name":"manus-orb-arena","is_active":true,"image":"<base64 icon>"}'
+curl -sX POST $API/v1/app/manus-orb-arena/version -H "Authorization: $AUTH" -H "$H" -d '{"name":"<tag>","is_active":true,"docker_repository":"registry.edgegap.com","registry_profile":"Edgegap","docker_image":"<project>/manus-orb-arena","docker_tag":"<tag>","req_cpu":256,"req_memory":512,"req_video":0,"max_duration":30,"restart_policy":"never","ports":[{"name":"gameport","port":8787,"protocol":"WS","to_check":true,"tls_upgrade":true}]}'
+# 3. matchmaker: "config" = matchmaker/arena.json with application.name/version set
+curl -sX POST $API/v3/managed-services/matchmaking/instances -H "Authorization: $AUTH" -H "$H" -d '{"name":"manus-orb-arena","tier":"free","location":null,"service_version":"3.3.3","config":{...}}'
+curl -sX POST $API/v3/managed-services/matchmaking/instances/<id>/start -H "Authorization: $AUTH"
+curl -s $API/v3/managed-services/matchmaking/instances/<id>/access -H "Authorization: $AUTH"   # url + token
+```
+
+Prefer the dashboard? It works too: Matchmakers → Create → upload `matchmaker/arena.json`.
+
+Without a matchmaker, deploy one server from the app version (`POST /v1/deploy`, the Edgegap MCP or the dashboard) and open the client with `?server=wss://<fqdn>:<external port>/ws&room=ARENA1` in two tabs.
 
 The matchmaker Auth Token is a client token meant to ship in game clients; it gives no access to your Edgegap account. Never put your Edgegap API token in the client.
+
+### Test it
+
+```bash
+cd tests && npm install
+MM_URL=<matchmaker url> MM_TOKEN=<token> node e2e.mjs 2        # 2 headless players: match, play the 3-minute match, server stops itself
+```
 
 ## How the server behaves on Edgegap
 
